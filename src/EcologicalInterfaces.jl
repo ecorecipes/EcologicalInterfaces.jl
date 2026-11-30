@@ -14,8 +14,6 @@ Defines:
 - Base intervention ([`AbstractEcologicalAction`](@ref), [`NoIntervention`](@ref),
   [`no_intervention`](@ref)) and spatial-metadata traits ([`AbstractSpatialDomain`](@ref),
   [`spatial_crs`](@ref), [`spatial_extent`](@ref), [`spatial_resolution`](@ref)).
-
-Strictly Catlab-free and zero-dependency (ADR 0009).
 """
 module EcologicalInterfaces
 
