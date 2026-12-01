@@ -19,6 +19,19 @@ and decision-analysis ecosystem.
    [`AbstractEcologicalAction`](@ref), [`NoIntervention`](@ref), [`no_intervention`](@ref),
    [`AbstractSpatialDomain`](@ref), [`spatial_crs`](@ref), [`spatial_extent`](@ref), and
    [`spatial_resolution`](@ref).
+4. **Pluggable effective population size definitions:**
+   [`AbstractEffectiveSizeDefinition`](@ref), [`EffectiveSizeEstimate`](@ref),
+   [`effective_size`](@ref), [`adaptive_variance`](@ref), and
+   [`cumulative_effective_size`](@ref) covering variance (`N_{e,V}`), inbreeding
+   (`N_{e,I}`), additive-variance (`N_{e,AV}`), proposed directional adaptive
+   (`N_{e,adapt}(E)`), coalescent, eigenvalue, mutation, proportional closure, and
+   exact multi-generation retention effective sizes.
+5. **Pluggable resilience definitions:**
+   [`AbstractResilienceDefinition`](@ref), [`ResilienceEstimate`](@ref), and
+   [`evaluate_resilience`](@ref) covering asymptotic return rate, reactivity, attenuation,
+   inertia, recovery debt, stochastic invariability, persistence probability, evolutionary
+   rescue (paired with a non-evolving counterfactual), moving-optimum critical speed, and
+   structural stability.
 
 ## Installation
 

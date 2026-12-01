@@ -1,6 +1,6 @@
 name = "EcologicalInterfaces"
 uuid = "8e6d5b20-9a4f-4c72-b61e-3f2d7c8a9104"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Simon Frost"]
 
 [compat]
