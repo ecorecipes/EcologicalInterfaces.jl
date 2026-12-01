@@ -17,16 +17,20 @@ and decision-analysis ecosystem.
    clashes or method ambiguities.
 3. **Intervention and spatial-domain traits:**
    [`AbstractEcologicalAction`](@ref), [`NoIntervention`](@ref), [`no_intervention`](@ref),
-   [`AbstractSpatialDomain`](@ref), [`spatial_crs`](@ref), [`spatial_extent`](@ref), and
-   [`spatial_resolution`](@ref).
-4. **Pluggable effective population size definitions:**
+   [`AbstractSpatialDomain`](@ref), [`spatial_crs`](@ref), [`spatial_extent`](@ref),
+   [`spatial_resolution`](@ref), and [`spatial_orientation`](@ref).
+4. **Shared trajectory and abundance accessors:**
+   [`species_trajectory`](@ref) and [`final_abundance`](@ref), giving ecological model
+   packages a clash-free vocabulary for extracting species time series and terminal
+   abundances.
+5. **Pluggable effective population size definitions:**
    [`AbstractEffectiveSizeDefinition`](@ref), [`EffectiveSizeEstimate`](@ref),
    [`effective_size`](@ref), [`adaptive_variance`](@ref), and
    [`cumulative_effective_size`](@ref) covering variance (`N_{e,V}`), inbreeding
    (`N_{e,I}`), additive-variance (`N_{e,AV}`), proposed directional adaptive
    (`N_{e,adapt}(E)`), coalescent, eigenvalue, mutation, proportional closure, and
    exact multi-generation retention effective sizes.
-5. **Pluggable resilience definitions:**
+6. **Pluggable resilience definitions:**
    [`AbstractResilienceDefinition`](@ref), [`ResilienceEstimate`](@ref), and
    [`evaluate_resilience`](@ref) covering asymptotic return rate, reactivity, attenuation,
    inertia, recovery debt, stochastic invariability, persistence probability, evolutionary

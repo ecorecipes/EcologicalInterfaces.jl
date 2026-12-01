@@ -13,7 +13,11 @@ Defines:
   shared between `DecisionAnalysis.jl` and `InfluenceDiagrams.jl` with zero export clashes.
 - Base intervention ([`AbstractEcologicalAction`](@ref), [`NoIntervention`](@ref),
   [`no_intervention`](@ref)) and spatial-metadata traits ([`AbstractSpatialDomain`](@ref),
-  [`spatial_crs`](@ref), [`spatial_extent`](@ref), [`spatial_resolution`](@ref)).
+  [`spatial_crs`](@ref), [`spatial_extent`](@ref), [`spatial_resolution`](@ref),
+  [`spatial_orientation`](@ref)).
+- Shared simulation trajectory and terminal-abundance accessors
+  ([`species_trajectory`](@ref), [`final_abundance`](@ref)) so ecological model packages can
+  re-export a common extraction vocabulary without export clashes.
 - Pluggable effective population size definitions ([`AbstractEffectiveSizeDefinition`](@ref),
   [`EffectiveSizeEstimate`](@ref), [`effective_size`](@ref), [`adaptive_variance`](@ref),
   [`cumulative_effective_size`](@ref)) and pluggable resilience definitions
@@ -27,7 +31,9 @@ module EcologicalInterfaces
 export with_parameters, apply_action, simulate, outcome, parameter_draws, draw_weights
 export AbstractUtility, FunctionUtility
 export AbstractEcologicalAction, NoIntervention, no_intervention
-export AbstractSpatialDomain, spatial_crs, spatial_extent, spatial_resolution
+export AbstractSpatialDomain,
+       spatial_crs, spatial_extent, spatial_resolution, spatial_orientation
+export species_trajectory, final_abundance
 export AbstractEffectiveSizeDefinition, EffectiveSizeEstimate
 export VarianceEffectiveSize, InbreedingEffectiveSize, AdditiveVarianceEffectiveSize
 export DirectionalAdaptiveEffectiveSize, CoalescentEffectiveSize, EigenvalueEffectiveSize
@@ -131,11 +137,9 @@ struct FunctionUtility{F} <: AbstractUtility
     f::F
     name::Symbol
     scope::Union{Nothing,Vector{Symbol}}
-    function FunctionUtility{F}(
-        f::F,
-        name::Symbol,
-        scope::Union{Nothing,Vector{Symbol}},
-    ) where {F}
+    function FunctionUtility{F}(f::F,
+                                name::Symbol,
+                                scope::Union{Nothing,Vector{Symbol}}) where {F}
         return new{F}(f, name, scope)
     end
 end
@@ -144,7 +148,7 @@ function FunctionUtility(f::F, name::Symbol) where {F}
     return FunctionUtility{F}(f, name, nothing)
 end
 
-function FunctionUtility(f::F; name::Union{Symbol,AbstractString} = :utility) where {F}
+function FunctionUtility(f::F; name::Union{Symbol,AbstractString}=:utility) where {F}
     return FunctionUtility{F}(f, Symbol(name), nothing)
 end
 
@@ -154,7 +158,7 @@ end
 
 # Disambiguate `(::AbstractVector{Symbol}, ::Symbol)` so zero method ambiguities exist.
 function FunctionUtility(::AbstractVector{Symbol}, ::Symbol)
-    throw(ArgumentError("FunctionUtility(scope, f) requires a callable `f`, not a Symbol"))
+    return throw(ArgumentError("FunctionUtility(scope, f) requires a callable `f`, not a Symbol"))
 end
 
 (u::FunctionUtility)(o::NamedTuple) = u.f(o)
@@ -198,8 +202,8 @@ apply_action(prob, ::NoIntervention) = prob
 """
     AbstractSpatialDomain
 
-Optional abstract supertype for spatial domains carrying coordinate-reference, extent, and
-resolution metadata.
+Optional abstract supertype for spatial domains carrying coordinate-reference, extent,
+resolution, and orientation metadata.
 """
 abstract type AbstractSpatialDomain end
 
@@ -223,6 +227,54 @@ spatial_extent(::Any) = nothing
 Return the spatial cell/grid resolution of `domain`, or `nothing` if irregular or unset.
 """
 spatial_resolution(::Any) = nothing
+
+"""
+    spatial_orientation(domain)
+
+Return the grid/axis orientation convention of `domain`, or `nothing` if irregular or unset.
+
+Canonical return conventions across `ecorecipes`:
+
+- `:north_up`: row 1 is the northernmost row (`y` decreases with row index, standard
+  GeoTIFF/raster image convention).
+- `:south_up`: row 1 is the southernmost row (`y` increases with row index).
+- `:xy_ascending`: axis 1 is ascending `x` (longitude/easting) and axis 2 is ascending `y`
+  (latitude/northing), standard Cartesian `(x, y)` grid indexing.
+- `nothing`: orientation is unspecified or not applicable (e.g. irregular meshes or graphs).
+"""
+spatial_orientation(::Any) = nothing
+
+# ==============================================================================
+# Shared trajectory & terminal-abundance verbs
+# ==============================================================================
+
+"""
+    species_trajectory(sim, species::Union{Integer,Symbol}) -> AbstractVector
+
+Shared trajectory-extraction verb returning the time-series abundance or biomass vector for
+`species` (identified by integer index or `Symbol` name) from simulation result `sim`.
+
+Model packages extend this verb on their simulation or solution types and re-export it so
+packages can be loaded together without export clashes.
+"""
+function species_trajectory end
+
+"""
+    final_abundance(sim)
+    final_abundance(sim, species::Union{Integer,Symbol})
+
+Shared terminal-abundance verb returning abundance or biomass at the final simulated time
+point of `sim`:
+
+- `final_abundance(sim)`: terminal abundance across all species or populations in `sim`
+  (e.g. a keyed dictionary, vector, or scalar total depending on `sim`).
+- `final_abundance(sim, species)`: terminal abundance for a single `species` (identified by
+  integer index or `Symbol` name).
+
+Model packages extend this verb on their simulation or solution types and re-export it so
+packages can be loaded together without export clashes.
+"""
+function final_abundance end
 
 # ==============================================================================
 # Pluggable effective population size definitions
@@ -287,10 +339,8 @@ struct DirectionalAdaptiveEffectiveSize <: AbstractEffectiveSizeDefinition
     end
 end
 
-function Base.:(==)(
-    a::DirectionalAdaptiveEffectiveSize,
-    b::DirectionalAdaptiveEffectiveSize,
-)
+function Base.:(==)(a::DirectionalAdaptiveEffectiveSize,
+                    b::DirectionalAdaptiveEffectiveSize)
     return a.selection_gradient == b.selection_gradient
 end
 
@@ -307,7 +357,7 @@ when `mutation_rate` (`mu`) is supplied.
 """
 struct CoalescentEffectiveSize <: AbstractEffectiveSizeDefinition
     mutation_rate::Union{Nothing,Float64}
-    function CoalescentEffectiveSize(; mutation_rate::Union{Nothing,Real} = nothing)
+    function CoalescentEffectiveSize(; mutation_rate::Union{Nothing,Real}=nothing)
         mu = isnothing(mutation_rate) ? nothing : Float64(mutation_rate)
         if !isnothing(mu) && !(mu > 0.0 && isfinite(mu))
             throw(ArgumentError("mutation_rate must be positive and finite"))
@@ -332,7 +382,7 @@ Mutation-drift equilibrium effective population size (`N_{e,mu}`).
 """
 struct MutationEffectiveSize <: AbstractEffectiveSizeDefinition
     mutation_rate::Union{Nothing,Float64}
-    function MutationEffectiveSize(; mutation_rate::Union{Nothing,Real} = nothing)
+    function MutationEffectiveSize(; mutation_rate::Union{Nothing,Real}=nothing)
         mu = isnothing(mutation_rate) ? nothing : Float64(mutation_rate)
         if !isnothing(mu) && !(mu > 0.0 && isfinite(mu))
             throw(ArgumentError("mutation_rate must be positive and finite"))
@@ -369,10 +419,8 @@ struct TemporalHarmonicEffectiveSize{D<:AbstractEffectiveSizeDefinition} <:
        AbstractEffectiveSizeDefinition
     inner::D
     exact::Bool
-    function TemporalHarmonicEffectiveSize(
-        inner::D = InbreedingEffectiveSize();
-        exact::Bool = true,
-    ) where {D<:AbstractEffectiveSizeDefinition}
+    function TemporalHarmonicEffectiveSize(inner::D=InbreedingEffectiveSize();
+                                           exact::Bool=true) where {D<:AbstractEffectiveSizeDefinition}
         return new{D}(inner, exact)
     end
 end
@@ -403,27 +451,23 @@ struct EffectiveSizeEstimate{D<:AbstractEffectiveSizeDefinition}
     source::Symbol
     ploidy::Int
     notes::String
-    function EffectiveSizeEstimate(
-        value::Real,
-        retention_rate::Real,
-        definition::D;
-        scope::Symbol = :local,
-        timescale::Symbol = :contemporary,
-        source::Symbol = :estimated,
-        ploidy::Int = 2,
-        notes::AbstractString = "",
-    ) where {D<:AbstractEffectiveSizeDefinition}
+    function EffectiveSizeEstimate(value::Real,
+                                   retention_rate::Real,
+                                   definition::D;
+                                   scope::Symbol=:local,
+                                   timescale::Symbol=:contemporary,
+                                   source::Symbol=:estimated,
+                                   ploidy::Int=2,
+                                   notes::AbstractString="") where {D<:AbstractEffectiveSizeDefinition}
         ploidy >= 1 || throw(ArgumentError("ploidy must be at least 1"))
-        return new{D}(
-            Float64(value),
-            Float64(retention_rate),
-            definition,
-            scope,
-            timescale,
-            source,
-            ploidy,
-            String(notes),
-        )
+        return new{D}(Float64(value),
+                      Float64(retention_rate),
+                      definition,
+                      scope,
+                      timescale,
+                      source,
+                      ploidy,
+                      String(notes))
     end
 end
 
@@ -437,13 +481,12 @@ is the phenotypic selection gradient.
 function adaptive_variance(G::AbstractMatrix{<:Real}, beta::AbstractVector{<:Real})
     n, m = size(G)
     n == m || throw(DimensionMismatch("G must be square, got ($n, $m)"))
-    length(beta) == n || throw(
-        DimensionMismatch("length(beta) ($(length(beta))) must match size(G, 1) ($n)"),
-    )
+    length(beta) == n ||
+        throw(DimensionMismatch("length(beta) ($(length(beta))) must match size(G, 1) ($n)"))
     acc = 0.0
-    @inbounds for j = 1:n
+    @inbounds for j in 1:n
         bj = Float64(beta[j])
-        for i = 1:n
+        for i in 1:n
             acc += Float64(beta[i]) * Float64(G[i, j]) * bj
         end
     end
@@ -452,21 +495,17 @@ end
 
 function _retention_to_ne(v_t::Float64, v_next::Float64, ploidy::Int)
     if !(v_t > 0.0 && isfinite(v_t)) || !isfinite(v_next)
-        return (
-            NaN,
-            NaN,
-            "initial variance is zero or non-finite; retention ratio undefined",
-        )
+        return (NaN,
+                NaN,
+                "initial variance is zero or non-finite; retention ratio undefined")
     end
     rho = v_next / v_t
     if v_next == v_t
         return (Inf, 1.0, "zero drift loss; effective size is infinite")
     elseif v_next > v_t
-        return (
-            NaN,
-            rho,
-            "expected variance increased (retention_rate > 1); positive drift effective size is undefined",
-        )
+        return (NaN,
+                rho,
+                "expected variance increased (retention_rate > 1); positive drift effective size is undefined")
     else
         loss = (v_t - v_next) / v_t
         return (1.0 / (ploidy * loss), rho, "")
@@ -493,201 +532,176 @@ Model packages (`QTLSim.jl`, `PopulationViability.jl`, `MatrixProjectionModels.j
 """
 function effective_size end
 
-function effective_size(
-    def::VarianceEffectiveSize,
-    p::Real,
-    var_dp::Real;
-    scope::Symbol = :local,
-    timescale::Symbol = :contemporary,
-    source::Symbol = :estimated,
-    ploidy::Int = 2,
-    notes::AbstractString = "",
-)
+function effective_size(def::VarianceEffectiveSize,
+                        p::Real,
+                        var_dp::Real;
+                        scope::Symbol=:local,
+                        timescale::Symbol=:contemporary,
+                        source::Symbol=:estimated,
+                        ploidy::Int=2,
+                        notes::AbstractString="")
     pf = Float64(p)
     vf = Float64(var_dp)
     (0.0 <= pf <= 1.0) || throw(ArgumentError("allele frequency p must lie in [0, 1]"))
     vf >= 0.0 || throw(ArgumentError("var_dp must be nonnegative"))
     het = pf * (1.0 - pf)
     if het == 0.0
-        return EffectiveSizeEstimate(
-            NaN,
-            NaN,
-            def;
-            scope,
-            timescale,
-            source,
-            ploidy,
-            notes = isempty(notes) ? "monomorphic locus (p*(1-p) == 0)" : notes,
-        )
+        return EffectiveSizeEstimate(NaN,
+                                     NaN,
+                                     def;
+                                     scope,
+                                     timescale,
+                                     source,
+                                     ploidy,
+                                     notes=isempty(notes) ?
+                                           "monomorphic locus (p*(1-p) == 0)" : notes)
     elseif vf == 0.0
-        return EffectiveSizeEstimate(
-            Inf,
-            1.0,
-            def;
-            scope,
-            timescale,
-            source,
-            ploidy,
-            notes = isempty(notes) ? "zero allele-frequency variance" : notes,
-        )
+        return EffectiveSizeEstimate(Inf,
+                                     1.0,
+                                     def;
+                                     scope,
+                                     timescale,
+                                     source,
+                                     ploidy,
+                                     notes=isempty(notes) ?
+                                           "zero allele-frequency variance" : notes)
     end
     ne = het / (ploidy * vf)
     ret = 1.0 - 1.0 / (ploidy * ne)
     return EffectiveSizeEstimate(ne, ret, def; scope, timescale, source, ploidy, notes)
 end
 
-function effective_size(
-    def::InbreedingEffectiveSize,
-    F_t::Real,
-    F_next::Real;
-    scope::Symbol = :local,
-    timescale::Symbol = :contemporary,
-    source::Symbol = :estimated,
-    ploidy::Int = 2,
-    notes::AbstractString = "",
-)
+function effective_size(def::InbreedingEffectiveSize,
+                        F_t::Real,
+                        F_next::Real;
+                        scope::Symbol=:local,
+                        timescale::Symbol=:contemporary,
+                        source::Symbol=:estimated,
+                        ploidy::Int=2,
+                        notes::AbstractString="")
     ft = Float64(F_t)
     fn = Float64(F_next)
     (0.0 <= ft <= 1.0 && 0.0 <= fn <= 1.0) ||
         throw(ArgumentError("inbreeding coefficients must lie in [0, 1]"))
     if ft >= 1.0
-        return EffectiveSizeEstimate(
-            NaN,
-            NaN,
-            def;
-            scope,
-            timescale,
-            source,
-            ploidy,
-            notes = isempty(notes) ? "population already completely inbred (F_t == 1)" :
-                    notes,
-        )
+        return EffectiveSizeEstimate(NaN,
+                                     NaN,
+                                     def;
+                                     scope,
+                                     timescale,
+                                     source,
+                                     ploidy,
+                                     notes=isempty(notes) ?
+                                           "population already completely inbred (F_t == 1)" :
+                                           notes)
     end
     delta_F = (fn - ft) / (1.0 - ft)
     ret = 1.0 - delta_F
     if delta_F == 0.0
-        return EffectiveSizeEstimate(
-            Inf,
-            1.0,
-            def;
-            scope,
-            timescale,
-            source,
-            ploidy,
-            notes = isempty(notes) ? "zero inbreeding increment" : notes,
-        )
+        return EffectiveSizeEstimate(Inf,
+                                     1.0,
+                                     def;
+                                     scope,
+                                     timescale,
+                                     source,
+                                     ploidy,
+                                     notes=isempty(notes) ? "zero inbreeding increment" :
+                                           notes)
     elseif delta_F < 0.0
-        return EffectiveSizeEstimate(
-            NaN,
-            ret,
-            def;
-            scope,
-            timescale,
-            source,
-            ploidy,
-            notes = isempty(notes) ?
-                    "inbreeding decreased (Delta F < 0); positive N_{e,I} undefined" :
-                    notes,
-        )
+        return EffectiveSizeEstimate(NaN,
+                                     ret,
+                                     def;
+                                     scope,
+                                     timescale,
+                                     source,
+                                     ploidy,
+                                     notes=isempty(notes) ?
+                                           "inbreeding decreased (Delta F < 0); positive N_{e,I} undefined" :
+                                           notes)
     end
-    return EffectiveSizeEstimate(
-        1.0 / (ploidy * delta_F),
-        ret,
-        def;
-        scope,
-        timescale,
-        source,
-        ploidy,
-        notes,
-    )
+    return EffectiveSizeEstimate(1.0 / (ploidy * delta_F),
+                                 ret,
+                                 def;
+                                 scope,
+                                 timescale,
+                                 source,
+                                 ploidy,
+                                 notes)
 end
 
-function effective_size(
-    def::AdditiveVarianceEffectiveSize,
-    VA_t::Real,
-    VA_next::Real;
-    scope::Symbol = :local,
-    timescale::Symbol = :contemporary,
-    source::Symbol = :estimated,
-    ploidy::Int = 2,
-    notes::AbstractString = "",
-)
+function effective_size(def::AdditiveVarianceEffectiveSize,
+                        VA_t::Real,
+                        VA_next::Real;
+                        scope::Symbol=:local,
+                        timescale::Symbol=:contemporary,
+                        source::Symbol=:estimated,
+                        ploidy::Int=2,
+                        notes::AbstractString="")
     ne, ret, edge = _retention_to_ne(Float64(VA_t), Float64(VA_next), ploidy)
     note = isempty(notes) ? edge : String(notes)
-    return EffectiveSizeEstimate(
-        ne,
-        ret,
-        def;
-        scope,
-        timescale,
-        source,
-        ploidy,
-        notes = note,
-    )
+    return EffectiveSizeEstimate(ne,
+                                 ret,
+                                 def;
+                                 scope,
+                                 timescale,
+                                 source,
+                                 ploidy,
+                                 notes=note)
 end
 
-function effective_size(
-    def::DirectionalAdaptiveEffectiveSize,
-    G_t::AbstractMatrix{<:Real},
-    G_next::AbstractMatrix{<:Real};
-    scope::Symbol = :local,
-    timescale::Symbol = :contemporary,
-    source::Symbol = :estimated,
-    ploidy::Int = 2,
-    notes::AbstractString = "",
-)
+function effective_size(def::DirectionalAdaptiveEffectiveSize,
+                        G_t::AbstractMatrix{<:Real},
+                        G_next::AbstractMatrix{<:Real};
+                        scope::Symbol=:local,
+                        timescale::Symbol=:contemporary,
+                        source::Symbol=:estimated,
+                        ploidy::Int=2,
+                        notes::AbstractString="")
     a_t = adaptive_variance(G_t, def.selection_gradient)
     a_next = adaptive_variance(G_next, def.selection_gradient)
     ne, ret, edge = _retention_to_ne(a_t, a_next, ploidy)
     note = isempty(notes) ? edge : String(notes)
-    return EffectiveSizeEstimate(
-        ne,
-        ret,
-        def;
-        scope,
-        timescale,
-        source,
-        ploidy,
-        notes = note,
-    )
+    return EffectiveSizeEstimate(ne,
+                                 ret,
+                                 def;
+                                 scope,
+                                 timescale,
+                                 source,
+                                 ploidy,
+                                 notes=note)
 end
 
-function effective_size(
-    def::CoalescentEffectiveSize,
-    value::Real;
-    scope::Symbol = :global,
-    timescale::Symbol = :historical,
-    source::Symbol = :estimated,
-    ploidy::Int = 2,
-    notes::AbstractString = "",
-)
+function effective_size(def::CoalescentEffectiveSize,
+                        value::Real;
+                        scope::Symbol=:global,
+                        timescale::Symbol=:historical,
+                        source::Symbol=:estimated,
+                        ploidy::Int=2,
+                        notes::AbstractString="")
     vf = Float64(value)
     vf >= 0.0 || throw(ArgumentError("input rate or diversity must be nonnegative"))
     if isnothing(def.mutation_rate)
         # Interpret `value` as per-generation pairwise coalescence probability c = 1 / (ploidy * N_e)
         if vf == 0.0
-            return EffectiveSizeEstimate(
-                Inf,
-                1.0,
-                def;
-                scope,
-                timescale,
-                source,
-                ploidy,
-                notes = isempty(notes) ? "zero coalescence rate" : notes,
-            )
+            return EffectiveSizeEstimate(Inf,
+                                         1.0,
+                                         def;
+                                         scope,
+                                         timescale,
+                                         source,
+                                         ploidy,
+                                         notes=isempty(notes) ? "zero coalescence rate" :
+                                               notes)
         end
         ne = 1.0 / (ploidy * vf)
-        return EffectiveSizeEstimate(
-            ne,
-            1.0 - vf,
-            def;
-            scope,
-            timescale,
-            source,
-            ploidy,
-            notes,
-        )
+        return EffectiveSizeEstimate(ne,
+                                     1.0 - vf,
+                                     def;
+                                     scope,
+                                     timescale,
+                                     source,
+                                     ploidy,
+                                     notes)
     else
         # Interpret `value` as neutral pairwise diversity pi = 2 * ploidy * N_e * mu
         ne = vf / (2.0 * ploidy * def.mutation_rate)
@@ -696,15 +710,13 @@ function effective_size(
     end
 end
 
-function effective_size(
-    def::EigenvalueEffectiveSize,
-    lambda_decay::Real;
-    scope::Symbol = :local,
-    timescale::Symbol = :multi_generation,
-    source::Symbol = :analytical,
-    ploidy::Int = 2,
-    notes::AbstractString = "",
-)
+function effective_size(def::EigenvalueEffectiveSize,
+                        lambda_decay::Real;
+                        scope::Symbol=:local,
+                        timescale::Symbol=:multi_generation,
+                        source::Symbol=:analytical,
+                        ploidy::Int=2,
+                        notes::AbstractString="")
     lam = Float64(lambda_decay)
     (0.0 <= lam <= 1.0) || throw(ArgumentError("lambda_decay must lie in [0, 1]"))
     if lam == 1.0
@@ -714,15 +726,13 @@ function effective_size(
     return EffectiveSizeEstimate(ne, lam, def; scope, timescale, source, ploidy, notes)
 end
 
-function effective_size(
-    def::ProportionalEffectiveSize,
-    N::Real;
-    scope::Symbol = :local,
-    timescale::Symbol = :contemporary,
-    source::Symbol = :imposed,
-    ploidy::Int = 2,
-    notes::AbstractString = "provisional closure N_e = rho * N",
-)
+function effective_size(def::ProportionalEffectiveSize,
+                        N::Real;
+                        scope::Symbol=:local,
+                        timescale::Symbol=:contemporary,
+                        source::Symbol=:imposed,
+                        ploidy::Int=2,
+                        notes::AbstractString="provisional closure N_e = rho * N")
     nf = Float64(N)
     nf >= 0.0 || throw(ArgumentError("census size N must be nonnegative"))
     ne = def.rho * nf
@@ -743,17 +753,14 @@ equivalent constant effective size `N_e^(T)`.
 - When `exact = false`, computes the harmonic-mean approximation
   `(mean(1 ./ ne_series))^-1`.
 """
-function cumulative_effective_size(
-    ne_series::AbstractVector{<:Real};
-    exact::Bool = true,
-    ploidy::Int = 2,
-    definition::AbstractEffectiveSizeDefinition = TemporalHarmonicEffectiveSize(;
-        exact = exact,
-    ),
-    scope::Symbol = :local,
-    source::Symbol = :estimated,
-    notes::AbstractString = "",
-)
+function cumulative_effective_size(ne_series::AbstractVector{<:Real};
+                                   exact::Bool=true,
+                                   ploidy::Int=2,
+                                   definition::AbstractEffectiveSizeDefinition=TemporalHarmonicEffectiveSize(;
+                                                                                                             exact=exact),
+                                   scope::Symbol=:local,
+                                   source::Symbol=:estimated,
+                                   notes::AbstractString="")
     isempty(ne_series) && throw(ArgumentError("ne_series must be non-empty"))
     ploidy >= 1 || throw(ArgumentError("ploidy must be at least 1"))
     T = length(ne_series)
@@ -769,16 +776,14 @@ function cumulative_effective_size(
         end
         per_gen_ret = q^(1.0 / T)
         val = per_gen_ret == 1.0 ? Inf : 1.0 / (ploidy * (1.0 - per_gen_ret))
-        return EffectiveSizeEstimate(
-            val,
-            per_gen_ret,
-            definition;
-            scope,
-            timescale = :multi_generation,
-            source,
-            ploidy,
-            notes,
-        )
+        return EffectiveSizeEstimate(val,
+                                     per_gen_ret,
+                                     definition;
+                                     scope,
+                                     timescale=:multi_generation,
+                                     source,
+                                     ploidy,
+                                     notes)
     else
         inv_sum = 0.0
         for ne_raw in ne_series
@@ -788,36 +793,30 @@ function cumulative_effective_size(
         end
         val = inv_sum == 0.0 ? Inf : T / inv_sum
         ret = isinf(val) ? 1.0 : 1.0 - 1.0 / (ploidy * val)
-        return EffectiveSizeEstimate(
-            val,
-            ret,
-            definition;
-            scope,
-            timescale = :multi_generation,
-            source,
-            ploidy,
-            notes,
-        )
+        return EffectiveSizeEstimate(val,
+                                     ret,
+                                     definition;
+                                     scope,
+                                     timescale=:multi_generation,
+                                     source,
+                                     ploidy,
+                                     notes)
     end
 end
 
-function effective_size(
-    def::TemporalHarmonicEffectiveSize,
-    ne_series::AbstractVector{<:Real};
-    scope::Symbol = :local,
-    source::Symbol = :estimated,
-    ploidy::Int = 2,
-    notes::AbstractString = "",
-)
-    return cumulative_effective_size(
-        ne_series;
-        exact = def.exact,
-        ploidy = ploidy,
-        definition = def,
-        scope = scope,
-        source = source,
-        notes = notes,
-    )
+function effective_size(def::TemporalHarmonicEffectiveSize,
+                        ne_series::AbstractVector{<:Real};
+                        scope::Symbol=:local,
+                        source::Symbol=:estimated,
+                        ploidy::Int=2,
+                        notes::AbstractString="")
+    return cumulative_effective_size(ne_series;
+                                     exact=def.exact,
+                                     ploidy=ploidy,
+                                     definition=def,
+                                     scope=scope,
+                                     source=source,
+                                     notes=notes)
 end
 
 # ==============================================================================
@@ -861,7 +860,7 @@ Asymptotic transient amplification or attenuation envelope (`mode` in `(:upper, 
 """
 struct TransientInertia <: AbstractResilienceDefinition
     mode::Symbol
-    function TransientInertia(; mode::Symbol = :upper)
+    function TransientInertia(; mode::Symbol=:upper)
         mode in (:upper, :lower, :case) ||
             throw(ArgumentError("mode must be :upper, :lower, or :case; got $mode"))
         return new(mode)
@@ -877,9 +876,8 @@ struct RecoveryDebtResilience <: AbstractResilienceDefinition
     horizon::Union{Nothing,Float64}
     normalized::Bool
     function RecoveryDebtResilience(;
-        horizon::Union{Nothing,Real} = nothing,
-        normalized::Bool = false,
-    )
+                                    horizon::Union{Nothing,Real}=nothing,
+                                    normalized::Bool=false)
         h = isnothing(horizon) ? nothing : Float64(horizon)
         if !isnothing(h) && !(h > 0.0 && isfinite(h))
             throw(ArgumentError("horizon must be positive and finite"))
@@ -903,7 +901,7 @@ Probability that a population or community persists above `threshold` up to `hor
 struct PersistenceResilience <: AbstractResilienceDefinition
     horizon::Float64
     threshold::Float64
-    function PersistenceResilience(; horizon::Real = 100.0, threshold::Real = 1.0)
+    function PersistenceResilience(; horizon::Real=100.0, threshold::Real=1.0)
         h = Float64(horizon)
         th = Float64(threshold)
         (h > 0.0 && isfinite(h)) ||
@@ -923,7 +921,7 @@ against a matched non-evolving counterfactual (`ResilienceEstimate.counterfactua
 struct EvolutionaryRescueResilience <: AbstractResilienceDefinition
     horizon::Float64
     threshold::Float64
-    function EvolutionaryRescueResilience(; horizon::Real = 100.0, threshold::Real = 1.0)
+    function EvolutionaryRescueResilience(; horizon::Real=100.0, threshold::Real=1.0)
         h = Float64(horizon)
         th = Float64(threshold)
         (h > 0.0 && isfinite(h)) ||
@@ -972,14 +970,13 @@ struct ResilienceEstimate{D<:AbstractResilienceDefinition,M<:NamedTuple}
     horizon::Union{Nothing,Float64}
     counterfactual::Union{Nothing,Float64}
     metadata::M
-    function ResilienceEstimate(
-        value::Real,
-        definition::D,
-        endpoint::Symbol;
-        horizon::Union{Nothing,Real} = nothing,
-        counterfactual::Union{Nothing,Real} = nothing,
-        metadata::M = (;),
-    ) where {D<:AbstractResilienceDefinition,M<:NamedTuple}
+    function ResilienceEstimate(value::Real,
+                                definition::D,
+                                endpoint::Symbol;
+                                horizon::Union{Nothing,Real}=nothing,
+                                counterfactual::Union{Nothing,Real}=nothing,
+                                metadata::M=(;)) where {D<:AbstractResilienceDefinition,
+                                                        M<:NamedTuple}
         h = isnothing(horizon) ? nothing : Float64(horizon)
         cf = isnothing(counterfactual) ? nothing : Float64(counterfactual)
         return new{D,M}(Float64(value), definition, endpoint, h, cf, metadata)
@@ -1002,10 +999,8 @@ parameter `NamedTuple` `(; r_max, omega2, V_P, V_A)` computing
 """
 function evaluate_resilience end
 
-function evaluate_resilience(
-    def::CriticalSpeedResilience,
-    params::NamedTuple{(:r_max, :omega2, :V_P, :V_A)},
-)
+function evaluate_resilience(def::CriticalSpeedResilience,
+                             params::NamedTuple{(:r_max, :omega2, :V_P, :V_A)})
     r_max = Float64(params.r_max)
     omega2 = Float64(params.omega2)
     V_P = Float64(params.V_P)
@@ -1015,16 +1010,13 @@ function evaluate_resilience(
     V_A >= 0.0 || throw(ArgumentError("V_A must be nonnegative"))
     disc = 2.0 * r_max * omega2 - V_P
     c_crit = disc > 0.0 ? (V_A / omega2) * sqrt(disc) : 0.0
-    return ResilienceEstimate(
-        c_crit,
-        def,
-        :critical_speed;
-        metadata = (;
-            feasible = disc > 0.0,
-            discriminant = disc,
-            heritability = V_P > 0.0 ? V_A / V_P : NaN,
-        ),
-    )
+    return ResilienceEstimate(c_crit,
+                              def,
+                              :critical_speed;
+                              metadata=(;
+                                        feasible=disc > 0.0,
+                                        discriminant=disc,
+                                        heritability=V_P > 0.0 ? V_A / V_P : NaN,))
 end
 
 end # module EcologicalInterfaces
