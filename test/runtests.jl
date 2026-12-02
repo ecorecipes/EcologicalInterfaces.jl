@@ -1,5 +1,4 @@
 using Test
-using Aqua
 using Random
 using EcologicalInterfaces
 
@@ -10,7 +9,7 @@ struct _DummySol
     n::Float64
 end
 struct _DummyDomain <: AbstractSpatialDomain
-    orientation::Union{Nothing,Symbol}
+    orientation::Union{Nothing, Symbol}
 end
 struct _DummyTrajSol
     names::Vector{Symbol}
@@ -24,7 +23,7 @@ end
 function EcologicalInterfaces.simulate(p::_DummyProb; rng::AbstractRNG)
     return _DummySol(p.r + 0.0 * rand(rng))
 end
-EcologicalInterfaces.outcome(s::_DummySol) = (; count=s.n)
+EcologicalInterfaces.outcome(s::_DummySol) = (; count = s.n)
 EcologicalInterfaces.spatial_orientation(d::_DummyDomain) = d.orientation
 function EcologicalInterfaces.species_trajectory(s::_DummyTrajSol, i::Integer)
     return vec(s.series[i, :])
@@ -35,25 +34,26 @@ function EcologicalInterfaces.species_trajectory(s::_DummyTrajSol, sp::Symbol)
     return species_trajectory(s, idx)
 end
 EcologicalInterfaces.final_abundance(s::_DummyTrajSol) = vec(s.series[:, end])
-function EcologicalInterfaces.final_abundance(s::_DummyTrajSol, sp::Union{Integer,Symbol})
+function EcologicalInterfaces.final_abundance(s::_DummyTrajSol, sp::Union{Integer, Symbol})
     return species_trajectory(s, sp)[end]
 end
 
 @testset "EcologicalInterfaces.jl" begin
-    @testset "Aqua quality checks" begin
-        Aqua.test_all(EcologicalInterfaces)
-    end
+    include("test_aqua.jl")
+    include("test_jet.jl")
 
     @testset "Adapter verbs & NoIntervention" begin
         p = _DummyProb(1.2)
-        p_θ = with_parameters(p, (; r=1.5))
+        p_θ = with_parameters(p, (; r = 1.5))
         @test p_θ.r == 1.5
         @test apply_action(p_θ, no_intervention) === p_θ
         @test NoIntervention() isa AbstractEcologicalAction
-        p_a = apply_action(p_θ, (; h=0.3))
-        sol = simulate(p_a; rng=Xoshiro(1))
-        @test outcome(sol) == (; count=1.2)
-        @test outcome(p_a, sol) == (; count=1.2)
+        p_a = apply_action(p_θ, (; h = 0.3))
+        sol = simulate(p_a; rng = Xoshiro(1))
+        @test outcome(sol) == (; count = 1.2)
+        @test outcome(p_a, sol) == (; count = 1.2)
+        @test_throws MethodError outcome(nothing)
+        @test_throws MethodError outcome(p_a, nothing)
         @test isempty(methods(parameter_draws))
         @test isempty(methods(draw_weights))
     end
@@ -61,12 +61,12 @@ end
     @testset "Unified AbstractUtility & FunctionUtility" begin
         f = o -> o.uninfected - 2 * o.infected
         u1 = FunctionUtility(f)
-        u2 = FunctionUtility(f; name=:frogs)
+        u2 = FunctionUtility(f; name = :frogs)
         u3 = FunctionUtility(f, :frogs)
         @test u1 isa AbstractUtility && u1 isa FunctionUtility
         @test u1.name === :utility && u1.scope === nothing
         @test u2 == u3 && hash(u2) == hash(u3)
-        @test u2((; uninfected=10, infected=2)) == 6
+        @test u2((; uninfected = 10, infected = 2)) == 6
 
         g = (a, b) -> (a === :wet ? 1.0 : 0.0) + (b === :act ? 2.0 : 0.0)
         us = FunctionUtility([:Rain, :Action], g)
@@ -115,64 +115,78 @@ end
         # Variance Ne: Var(dp|p) = p(1-p) / (2 Ne)
         est_v = effective_size(VarianceEffectiveSize(), 0.5, 0.25 / 200.0)
         @test est_v isa EffectiveSizeEstimate
-        @test isapprox(est_v.value, 100.0; atol=1e-12)
-        @test isapprox(est_v.retention_rate, 1.0 - 1.0 / 200.0; atol=1e-12)
+        @test isapprox(est_v.value, 100.0; atol = 1.0e-12)
+        @test isapprox(est_v.retention_rate, 1.0 - 1.0 / 200.0; atol = 1.0e-12)
         @test est_v.ploidy == 2
         @test isnan(effective_size(VarianceEffectiveSize(), 0.0, 0.01).value)
         @test isinf(effective_size(VarianceEffectiveSize(), 0.5, 0.0).value)
 
         # Inbreeding Ne: dF = (F_{t+1} - F_t)/(1 - F_t), Ne = 1/(2 dF)
         est_i = effective_size(InbreedingEffectiveSize(), 0.2, 0.2 + 0.8 * 0.01)
-        @test isapprox(est_i.value, 50.0; atol=1e-12)
-        @test isapprox(est_i.retention_rate, 0.99; atol=1e-12)
+        @test isapprox(est_i.value, 50.0; atol = 1.0e-12)
+        @test isapprox(est_i.retention_rate, 0.99; atol = 1.0e-12)
         est_idec = effective_size(InbreedingEffectiveSize(), 0.2, 0.1)
         @test isnan(est_idec.value) && est_idec.retention_rate > 1.0
 
         # Additive variance Ne and directional adaptive Ne edge cases
-        est_av = effective_size(AdditiveVarianceEffectiveSize(), 2.0,
-                                2.0 * (1.0 - 1.0 / 160.0))
-        @test isapprox(est_av.value, 80.0; atol=1e-12)
+        est_av = effective_size(
+            AdditiveVarianceEffectiveSize(), 2.0,
+            2.0 * (1.0 - 1.0 / 160.0)
+        )
+        @test isapprox(est_av.value, 80.0; atol = 1.0e-12)
         est_av_inc = effective_size(AdditiveVarianceEffectiveSize(), 1.0, 1.1)
         @test isnan(est_av_inc.value) &&
-              isapprox(est_av_inc.retention_rate, 1.1; atol=1e-12)
+            isapprox(est_av_inc.retention_rate, 1.1; atol = 1.0e-12)
 
         G0 = [1.0 0.2; 0.2 0.5]
         G1 = [0.98 0.196; 0.196 0.495]
         beta = [1.0, 0.0]
-        @test isapprox(adaptive_variance(G0, beta), 1.0; atol=1e-12)
+        @test isapprox(adaptive_variance(G0, beta), 1.0; atol = 1.0e-12)
         ddef = DirectionalAdaptiveEffectiveSize(beta)
         @test ddef == DirectionalAdaptiveEffectiveSize([1.0, 0.0])
         est_dir = effective_size(ddef, G0, G1)
-        @test isapprox(est_dir.value, 25.0; atol=1e-12)
+        @test isapprox(est_dir.value, 25.0; atol = 1.0e-12)
         # Zero adaptive variance along beta -> NaN value
         G_zero = [0.0 0.0; 0.0 1.0]
         @test isnan(effective_size(ddef, G_zero, G_zero).value)
 
         # Coalescent, Eigenvalue, Proportional closures
-        @test isapprox(effective_size(CoalescentEffectiveSize(), 1.0 / 200.0).value,
-                       100.0;
-                       atol=1e-12)
-        @test isapprox(effective_size(CoalescentEffectiveSize(; mutation_rate=1e-6), 4e-4).value,
-                       100.0;
-                       atol=1e-12)
-        @test isapprox(effective_size(EigenvalueEffectiveSize(), 0.995).value,
-                       100.0;
-                       atol=1e-12)
+        @test isapprox(
+            effective_size(CoalescentEffectiveSize(), 1.0 / 200.0).value,
+            100.0;
+            atol = 1.0e-12
+        )
+        @test isapprox(
+            effective_size(CoalescentEffectiveSize(; mutation_rate = 1.0e-6), 4.0e-4).value,
+            100.0;
+            atol = 1.0e-12
+        )
+        @test isapprox(
+            effective_size(EigenvalueEffectiveSize(), 0.995).value,
+            100.0;
+            atol = 1.0e-12
+        )
         est_p = effective_size(ProportionalEffectiveSize(0.25), 400)
-        @test isapprox(est_p.value, 100.0; atol=1e-12)
+        @test isapprox(est_p.value, 100.0; atol = 1.0e-12)
         @test est_p.source === :imposed
 
         # Multi-generation exact Q_T recurrence vs harmonic mean
         ne_traj = [100.0, 10.0, 100.0, 100.0]
-        est_exact = cumulative_effective_size(ne_traj; exact=true)
-        est_harm = effective_size(TemporalHarmonicEffectiveSize(InbreedingEffectiveSize();
-                                                                exact=false),
-                                  ne_traj)
+        est_exact = cumulative_effective_size(ne_traj; exact = true)
+        est_harm = effective_size(
+            TemporalHarmonicEffectiveSize(
+                InbreedingEffectiveSize();
+                exact = false
+            ),
+            ne_traj
+        )
         q_expected = prod(1.0 - 1.0 / (2.0 * n) for n in ne_traj)
-        @test isapprox(est_exact.value,
-                       1.0 / (2.0 * (1.0 - q_expected^(1 / 4)));
-                       atol=1e-12)
-        @test isapprox(est_harm.value, 4.0 / sum(1.0 ./ ne_traj); atol=1e-12)
+        @test isapprox(
+            est_exact.value,
+            1.0 / (2.0 * (1.0 - q_expected^(1 / 4)));
+            atol = 1.0e-12
+        )
+        @test isapprox(est_harm.value, 4.0 / sum(1.0 ./ ne_traj); atol = 1.0e-12)
         @test est_exact.value < est_harm.value
         @test est_exact.timescale === :multi_generation
     end
@@ -181,23 +195,27 @@ end
         @test AsymptoticResilience() isa AbstractResilienceDefinition
         @test TransientReactivity() isa AbstractResilienceDefinition
         @test TransientAttenuation() isa AbstractResilienceDefinition
-        @test TransientInertia(; mode=:lower).mode === :lower
-        @test_throws ArgumentError TransientInertia(; mode=:invalid)
-        @test RecoveryDebtResilience(; horizon=20.0, normalized=true).normalized
+        @test TransientInertia(; mode = :lower).mode === :lower
+        @test_throws ArgumentError TransientInertia(; mode = :invalid)
+        @test RecoveryDebtResilience(; horizon = 20.0, normalized = true).normalized
         @test StochasticInvariability() isa AbstractResilienceDefinition
-        @test PersistenceResilience(; horizon=50.0, threshold=10.0).threshold == 10.0
-        @test EvolutionaryRescueResilience(; horizon=50.0, threshold=5.0).horizon ==
-              50.0
+        @test PersistenceResilience(; horizon = 50.0, threshold = 10.0).threshold == 10.0
+        @test EvolutionaryRescueResilience(; horizon = 50.0, threshold = 5.0).horizon ==
+            50.0
         @test StructuralStabilityResilience() isa AbstractResilienceDefinition
 
-        est_c = evaluate_resilience(CriticalSpeedResilience(),
-                                    (; r_max=0.2, omega2=2.0, V_P=0.5, V_A=0.25))
+        est_c = evaluate_resilience(
+            CriticalSpeedResilience(),
+            (; r_max = 0.2, omega2 = 2.0, V_P = 0.5, V_A = 0.25)
+        )
         @test est_c isa ResilienceEstimate
         @test est_c.endpoint === :critical_speed
-        @test isapprox(est_c.value, (0.25 / 2.0) * sqrt(2 * 0.2 * 2.0 - 0.5); atol=1e-12)
+        @test isapprox(est_c.value, (0.25 / 2.0) * sqrt(2 * 0.2 * 2.0 - 0.5); atol = 1.0e-12)
         @test est_c.metadata.feasible
-        est_infeas = evaluate_resilience(CriticalSpeedResilience(),
-                                         (; r_max=0.1, omega2=1.0, V_P=0.5, V_A=0.25))
+        est_infeas = evaluate_resilience(
+            CriticalSpeedResilience(),
+            (; r_max = 0.1, omega2 = 1.0, V_P = 0.5, V_A = 0.25)
+        )
         @test est_infeas.value == 0.0 && !est_infeas.metadata.feasible
     end
 end
