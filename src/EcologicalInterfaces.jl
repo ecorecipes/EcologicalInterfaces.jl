@@ -28,6 +28,8 @@ Defines:
 """
 module EcologicalInterfaces
 
+using LinearAlgebra
+
 export with_parameters, apply_action, simulate, outcome, parameter_draws, draw_weights
 export AbstractUtility, FunctionUtility
 export AbstractEcologicalAction, NoIntervention, no_intervention
@@ -44,6 +46,10 @@ export AsymptoticResilience, TransientReactivity, TransientAttenuation, Transien
 export RecoveryDebtResilience, StochasticInvariability, PersistenceResilience
 export EvolutionaryRescueResilience, CriticalSpeedResilience, StructuralStabilityResilience
 export evaluate_resilience
+export dominant_eigenvalue, perron_eigenvectors
+export NextGenerationResult, next_generation, validate_dfe_subsystem
+
+public marginal, evaluate, infer, posterior, sensitivity
 
 # ==============================================================================
 # Model-to-decision adapter verbs (Q16)
@@ -1024,12 +1030,12 @@ Structured result returned by [`evaluate_resilience`](@ref):
   value when applicable (e.g. non-evolving persistence probability for evolutionary rescue).
 - `metadata::NamedTuple`: definition-specific auxiliary diagnostics.
 """
-struct ResilienceEstimate{D <: AbstractResilienceDefinition, M <: NamedTuple}
-    value::Float64
+struct ResilienceEstimate{T <: Real, D <: AbstractResilienceDefinition, M <: NamedTuple}
+    value::T
     definition::D
     endpoint::Symbol
     horizon::Union{Nothing, Float64}
-    counterfactual::Union{Nothing, Float64}
+    counterfactual::Union{Nothing, T}
     metadata::M
     function ResilienceEstimate(
             value::Real,
@@ -1042,9 +1048,11 @@ struct ResilienceEstimate{D <: AbstractResilienceDefinition, M <: NamedTuple}
             D <: AbstractResilienceDefinition,
             M <: NamedTuple,
         }
+        T = isnothing(counterfactual) ? float(typeof(value)) :
+            float(promote_type(typeof(value), typeof(counterfactual)))
         h = isnothing(horizon) ? nothing : Float64(horizon)
-        cf = isnothing(counterfactual) ? nothing : Float64(counterfactual)
-        return new{D, M}(Float64(value), definition, endpoint, h, cf, metadata)
+        cf = isnothing(counterfactual) ? nothing : convert(T, counterfactual)
+        return new{T, D, M}(convert(T, value), definition, endpoint, h, cf, metadata)
     end
 end
 
@@ -1069,25 +1077,436 @@ function evaluate_resilience(
         def::CriticalSpeedResilience,
         params::NamedTuple{(:r_max, :omega2, :V_P, :V_A)}
     )
-    r_max = Float64(params.r_max)
-    omega2 = Float64(params.omega2)
-    V_P = Float64(params.V_P)
-    V_A = Float64(params.V_A)
-    omega2 > 0.0 || throw(ArgumentError("omega2 must be positive"))
-    V_P >= 0.0 || throw(ArgumentError("V_P must be nonnegative"))
-    V_A >= 0.0 || throw(ArgumentError("V_A must be nonnegative"))
-    disc = 2.0 * r_max * omega2 - V_P
-    c_crit = disc > 0.0 ? (V_A / (omega2 + V_P)) * sqrt(disc) : 0.0
+    T = float(
+        promote_type(
+            typeof(params.r_max), typeof(params.omega2),
+            typeof(params.V_P), typeof(params.V_A)
+        )
+    )
+    r_max = convert(T, params.r_max)
+    omega2 = convert(T, params.omega2)
+    V_P = convert(T, params.V_P)
+    V_A = convert(T, params.V_A)
+    omega2 > zero(T) || throw(ArgumentError("omega2 must be positive"))
+    V_P >= zero(T) || throw(ArgumentError("V_P must be nonnegative"))
+    V_A >= zero(T) || throw(ArgumentError("V_A must be nonnegative"))
+    disc = 2 * r_max * omega2 - V_P
+    c_crit = disc > zero(T) ? (V_A / (omega2 + V_P)) * sqrt(disc) : zero(T)
+    herit = V_P > zero(T) ? V_A / V_P : T(NaN)
     return ResilienceEstimate(
         c_crit,
         def,
         :critical_speed;
         metadata = (;
-            feasible = disc > 0.0,
+            feasible = disc > zero(T),
             discriminant = disc,
-            heritability = V_P > 0.0 ? V_A / V_P : NaN,
+            heritability = herit,
         )
     )
+end
+
+# ==============================================================================
+# Shared verb stubs (single owner across ecorecipes packages)
+# ==============================================================================
+
+"""
+    marginal(args...; kwargs...)
+
+Shared verb stub for marginal distributions / projections across `ecorecipes` packages.
+Packages extend this verb via `import EcologicalInterfaces: marginal`.
+"""
+function marginal end
+
+"""
+    evaluate(args...; kwargs...)
+
+Shared verb stub for model/query evaluation across `ecorecipes` packages.
+Packages extend this verb via `import EcologicalInterfaces: evaluate`.
+"""
+function evaluate end
+
+"""
+    infer(args...; kwargs...)
+
+Shared verb stub for probabilistic/logical inference across `ecorecipes` packages.
+Packages extend this verb via `import EcologicalInterfaces: infer`.
+"""
+function infer end
+
+"""
+    posterior(args...; kwargs...)
+
+Shared verb stub for posterior distributions/queries across `ecorecipes` packages.
+Packages extend this verb via `import EcologicalInterfaces: posterior`.
+"""
+function posterior end
+
+"""
+    sensitivity(args...; kwargs...)
+    sensitivity(A::AbstractMatrix{<:Real})
+
+Shared verb for eigenvalue, parameter, or query sensitivity across `ecorecipes` packages.
+For a square projection matrix `A`, returns the Caswell eigenvalue sensitivity matrix
+`S[i, j] = v[i] * w[j]` where `v` and `w` are the bi-orthogonal left and right Perron
+eigenvectors (`dot(v, w) == 1`). Packages extend this verb via
+`import EcologicalInterfaces: sensitivity`.
+"""
+function sensitivity end
+
+function sensitivity(A::AbstractMatrix{<:Real})
+    _, w, v = perron_eigenvectors(A)
+    return v * transpose(w)
+end
+
+# ==============================================================================
+# Shared AD-ready spectral & Next-Generation Matrix (R0) numerics
+# ==============================================================================
+
+function _scale_shift(A::AbstractMatrix{T}) where {T <: Real}
+    m = zero(T)
+    for x in A
+        ax = abs(x)
+        if ax > m
+            m = ax
+        end
+    end
+    return m > zero(T) ? m * T(0.5) : one(T)
+end
+
+function _shifted_power_eigenvector(
+        B::AbstractMatrix{T},
+        maxiter::Int,
+        tol::Real
+    ) where {T <: Real}
+    n = size(B, 1)
+    v = fill(one(T) / T(n), n)
+    w = similar(v)
+    for _ in 1:maxiter
+        mul!(w, B, v)
+        s = zero(T)
+        for x in w
+            s += abs(x)
+        end
+        if s == zero(T)
+            return v
+        end
+        inv_s = inv(s)
+        diff = zero(T)
+        for i in 1:n
+            wi = w[i] * inv_s
+            d = abs(wi - v[i])
+            if d > diff
+                diff = d
+            end
+            w[i] = wi
+        end
+        v, w = w, v
+        if diff <= tol
+            break
+        end
+    end
+    return v
+end
+
+function _extract_perron_blas(A::AbstractMatrix{T}) where {T <: LinearAlgebra.BlasFloat}
+    n = size(A, 1)
+    F = eigen(A)
+    vals = F.values
+    # Prefer the largest nonnegative-real eigenvalue on the spectral circle (Perron root)
+    rmax = maximum(abs, vals)
+    if rmax == zero(T)
+        w0 = fill(one(T) / T(n), n)
+        v0 = fill(one(T), n)
+        return zero(T), w0, v0
+    end
+    best_idx = 1
+    best_score = -T(Inf)
+    tol_im = max(T(1.0e-10) * rmax, eps(T) * T(100))
+    for i in eachindex(vals)
+        λ = vals[i]
+        if abs(imag(λ)) <= tol_im
+            re = real(λ)
+            if re > best_score
+                best_score = re
+                best_idx = i
+            end
+        end
+    end
+    if !isfinite(best_score)
+        best_idx = argmax(abs.(vals))
+        r0 = T(abs(vals[best_idx]))
+    else
+        r0 = max(zero(T), best_score)
+    end
+
+    w = real.(Vector{Complex{T}}(F.vectors[:, best_idx]))
+    # Make w predominantly nonnegative
+    if sum(w) < zero(T) || (sum(w) == zero(T) && w[argmax(abs.(w))] < zero(T))
+        w = -w
+    end
+    w = [abs(x) < T(1.0e-14) * max(one(T), maximum(abs, w)) && x < zero(T) ? zero(T) : x for x in w]
+    sw = sum(w)
+    if abs(sw) > T(1.0e-15)
+        w ./= sw
+    else
+        nw = norm(w)
+        nw > zero(T) && (w ./= nw)
+    end
+
+    # Left eigenvector via transpose eigen
+    Ft = eigen(Matrix{T}(transpose(A)))
+    tvals = Ft.values
+    t_idx = argmin(abs.(tvals .- vals[best_idx]))
+    v = real.(Vector{Complex{T}}(Ft.vectors[:, t_idx]))
+    vw = dot(v, w)
+    if vw < zero(T)
+        v = -v
+        vw = -vw
+    end
+    if abs(vw) > T(1.0e-15)
+        v ./= vw
+    else
+        nv = norm(v)
+        nv > zero(T) && (v ./= nv)
+    end
+    return r0, w, v
+end
+
+"""
+    perron_eigenvectors(A::AbstractMatrix; maxiter = 5000, tol = 1e-13) -> (r0, w, v)
+
+Compute the dominant real (Perron) eigenvalue `r0`, normalized right eigenvector `w`
+(`sum(w) ≈ 1`), and bi-orthogonal left eigenvector `v` (`dot(v, w) ≈ 1`) of a square
+nonnegative matrix `A`.
+
+Works generically for `LinearAlgebra.BlasFloat` (via LAPACK `eigen`) and arbitrary `Real`
+element types including `ForwardDiff.Dual` and `BigFloat` (via deterministic shifted power
+iteration and the stationary bi-orthogonal Rayleigh quotient `v' * (A + αI) * w / (v' * w) - α`).
+"""
+function perron_eigenvectors(
+        A::AbstractMatrix{T};
+        maxiter::Int = 5000,
+        tol::Real = 1.0e-13
+    ) where {T <: Real}
+    n, m = size(A)
+    n == m || throw(DimensionMismatch("perron_eigenvectors requires a square matrix, got size $(size(A))"))
+    n > 0 || throw(ArgumentError("perron_eigenvectors requires a non-empty matrix"))
+    if T <: LinearAlgebra.BlasFloat
+        return _extract_perron_blas(A)
+    elseif T <: Union{Integer, Rational}
+        return _extract_perron_blas(Matrix{Float64}(A))
+    else
+        Te = float(T)
+        if n == 1
+            return Te(A[1, 1]), Te[one(Te)], Te[one(Te)]
+        end
+        if all(iszero, A)
+            return zero(Te), fill(one(Te) / Te(n), n), fill(one(Te), n)
+        end
+        Am = Matrix{Te}(A)
+        α = _scale_shift(Am)
+        B = copy(Am)
+        for i in 1:n
+            B[i, i] += α
+        end
+        w = _shifted_power_eigenvector(B, maxiter, tol)
+        v = _shifted_power_eigenvector(Matrix{Te}(transpose(B)), maxiter, tol)
+        sw = sum(w)
+        if abs(sw) > 1.0e-15
+            w = w ./ sw
+        end
+        vw = dot(v, w)
+        if abs(vw) > 1.0e-15
+            v = v ./ vw
+            λ = dot(v, B * w) - α
+        else
+            ww = dot(w, w)
+            λ = ww > zero(Te) ? dot(w, B * w) / ww - α : zero(Te)
+        end
+        return λ, w, v
+    end
+end
+
+"""
+    dominant_eigenvalue(A::AbstractMatrix; maxiter = 5000, tol = 1e-13)
+
+Compute the dominant real eigenvalue of square matrix `A`.
+
+Supports `BlasFloat`, `Integer`/`Rational`, and generic `Real` types such as
+`ForwardDiff.Dual` and `BigFloat` via deterministic shifted power iteration and the
+stationary bi-orthogonal Rayleigh quotient (agreeing with exact Caswell sensitivities under
+forward-mode AD).
+"""
+function dominant_eigenvalue(
+        A::AbstractMatrix{T};
+        maxiter::Int = 5000,
+        tol::Real = 1.0e-13
+    ) where {T <: Real}
+    n, m = size(A)
+    n == m || throw(DimensionMismatch("dominant_eigenvalue requires a square matrix, got size $(size(A))"))
+    n > 0 || throw(ArgumentError("dominant_eigenvalue requires a non-empty matrix"))
+    if T <: LinearAlgebra.BlasFloat
+        return maximum(real, eigvals(A))
+    elseif T <: Union{Integer, Rational}
+        return maximum(real, eigvals(Matrix{Float64}(A)))
+    else
+        λ, _, _ = perron_eigenvectors(A; maxiter = maxiter, tol = tol)
+        return λ
+    end
+end
+
+"""
+    NextGenerationResult{T <: Real}
+
+Generic result of a Next-Generation Matrix decomposition `J_inf = F - V`
+(Diekmann, Heesterbeek & Roberts 2010; van den Driessche & Watmough 2002).
+
+# Fields
+- `F::Matrix{T}`: nonnegative new-infection / recruitment matrix (`F >= 0`).
+- `V::Matrix{T}`: nonsingular M-matrix of transitions and removals (`V⁻¹ >= 0`).
+- `K::Matrix{T}`: next-generation matrix `K = F * V⁻¹`.
+- `r0::T`: basic reproduction number `R_0 = ρ(K)`.
+- `dominant_eigenvector::Vector{T}`: normalized nonnegative right Perron eigenvector `w`.
+- `left_eigenvector::Vector{T}`: bi-orthogonal left Perron eigenvector `v` (`dot(v, w) ≈ 1`).
+- `elasticity::Matrix{T}`: NGM elasticity matrix `E[i, j] = (K[i, j] / R_0) * v[i] * w[j]`.
+- `names::Vector{Symbol}`: compartment / stage labels.
+"""
+struct NextGenerationResult{T <: Real}
+    F::Matrix{T}
+    V::Matrix{T}
+    K::Matrix{T}
+    r0::T
+    dominant_eigenvector::Vector{T}
+    left_eigenvector::Vector{T}
+    elasticity::Matrix{T}
+    names::Vector{Symbol}
+end
+
+"""
+    next_generation(F::AbstractMatrix{<:Real}, V::AbstractMatrix{<:Real};
+                    check = true, names = nothing, tol = 1e-12) -> NextGenerationResult
+
+Shared generic Next-Generation Matrix routine for `ecorecipes` packages.
+
+Computes `K = F * V⁻¹`, `R_0 = ρ(K)`, Perron eigenvectors `(w, v)`, and NGM elasticities
+generically over `T = float(promote_type(eltype(F), eltype(V)))`, supporting `ForwardDiff.Dual`
+and `BigFloat` without `Float64` casts.
+
+When `check = true`, enforces the van den Driessche & Watmough (2002) positive-cone
+conditions:
+- `F` and `V` are square, non-empty, same size, and finite;
+- `F >= 0` entrywise (within `-tol`);
+- `V` is nonsingular (`issuccess(lu(V; check = false))`) and inverse-positive (`V⁻¹ >= 0`
+  within `-100 * tol`).
+"""
+function next_generation(
+        F::AbstractMatrix{<:Real},
+        V::AbstractMatrix{<:Real};
+        check::Bool = true,
+        names::Union{Nothing, AbstractVector} = nothing,
+        tol::Real = 1.0e-12
+    )
+    n, m = size(F)
+    (n == m && n >= 1) ||
+        throw(ArgumentError("F must be a non-empty square matrix, got $(size(F))"))
+    size(V) == (n, n) ||
+        throw(DimensionMismatch("V size $(size(V)) does not match F size $(size(F))"))
+
+    T = float(promote_type(eltype(F), eltype(V)))
+    Fm = Matrix{T}(F)
+    Vm = Matrix{T}(V)
+    all(isfinite, Fm) || throw(ArgumentError("F must contain only finite entries"))
+    all(isfinite, Vm) || throw(ArgumentError("V must contain only finite entries"))
+
+    if check
+        min_F = minimum(Fm)
+        min_F >= -tol || throw(
+            ArgumentError("F must be entrywise nonnegative, got minimum $min_F")
+        )
+    end
+    if T <: LinearAlgebra.BlasFloat
+        for i in eachindex(Fm)
+            if Fm[i] < zero(T) && abs(Fm[i]) <= tol
+                Fm[i] = zero(T)
+            end
+        end
+    end
+
+    fac = lu(Vm; check = false)
+    issuccess(fac) || throw(ArgumentError("transition/removal matrix V is singular"))
+    Vinv = Matrix{T}(inv(fac))
+    all(isfinite, Vinv) || throw(ArgumentError("V⁻¹ contains non-finite entries"))
+
+    if check
+        min_Vinv = minimum(Vinv)
+        min_Vinv >= -100 * tol || throw(
+            ArgumentError("V is not inverse-positive (min(V⁻¹) = $min_Vinv < 0)")
+        )
+    end
+    if T <: LinearAlgebra.BlasFloat
+        for i in eachindex(Vinv)
+            if Vinv[i] < zero(T) && abs(Vinv[i]) <= 100 * tol
+                Vinv[i] = zero(T)
+            end
+        end
+    end
+
+    K = Fm * Vinv
+    if T <: LinearAlgebra.BlasFloat
+        for i in eachindex(K)
+            if K[i] < zero(T) && abs(K[i]) <= 100 * tol
+                K[i] = zero(T)
+            end
+        end
+    end
+
+    r0, w, v = perron_eigenvectors(K)
+    elast = zeros(T, n, n)
+    if r0 > zero(T)
+        inv_r0 = inv(r0)
+        for j in 1:n, i in 1:n
+            elast[i, j] = (K[i, j] * inv_r0) * v[i] * w[j]
+        end
+    end
+
+    nms = if names === nothing
+        Symbol[Symbol("inf_", i) for i in 1:n]
+    else
+        length(names) == n ||
+            throw(DimensionMismatch("names length $(length(names)) does not match NGM dimension $n"))
+        Symbol[Symbol(x) for x in names]
+    end
+    return NextGenerationResult{T}(Fm, Vm, K, r0, w, v, elast, nms)
+end
+
+"""
+    validate_dfe_subsystem(J_full::AbstractMatrix{<:Real}, infected::AbstractVector{<:Integer};
+                           tol = 1e-9) -> Bool
+
+Validate the fourth van den Driessche & Watmough (2002) condition: the Jacobian block of the
+uninfected (disease-free) subsystem at the disease-free equilibrium has all eigenvalues with
+real part strictly less than `tol` (or returns `true` if there are no uninfected states).
+
+Throws `ArgumentError` if the disease-free subsystem is linearly unstable.
+"""
+function validate_dfe_subsystem(
+        J_full::AbstractMatrix{<:Real},
+        infected::AbstractVector{<:Integer};
+        tol::Real = 1.0e-9
+    )
+    n, m = size(J_full)
+    n == m || throw(DimensionMismatch("J_full must be square, got $(size(J_full))"))
+    inf_set = Set{Int}(infected)
+    uninf = [i for i in 1:n if !(i in inf_set)]
+    isempty(uninf) && return true
+    J_uu = Matrix{Float64}(@view J_full[uninf, uninf])
+    max_re = maximum(real, eigvals(J_uu))
+    max_re < tol || throw(
+        ArgumentError(
+            "Disease-free subsystem is unstable at DFE (max Re(λ) = $max_re >= $tol)"
+        )
+    )
+    return true
 end
 
 end # module EcologicalInterfaces

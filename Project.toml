@@ -3,18 +3,24 @@ uuid = "8e6d5b20-9a4f-4c72-b61e-3f2d7c8a9104"
 version = "0.1.2"
 authors = ["Simon Frost"]
 
+[deps]
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+
 [compat]
 Aqua = "0.8"
+ForwardDiff = "0.10, 1"
 JET = "0.11, 0.12, 0.13"
+LinearAlgebra = "1"
 Random = "1"
 Test = "1"
 julia = "1.13"
 
 [extras]
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
+ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Aqua", "JET", "Random", "Test"]
+test = ["Aqua", "ForwardDiff", "JET", "Random", "Test"]

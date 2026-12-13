@@ -1,5 +1,7 @@
 using Test
 using Random
+using ForwardDiff
+using LinearAlgebra
 using EcologicalInterfaces
 
 struct _DummyProb
@@ -217,5 +219,78 @@ end
             (; r_max = 0.1, omega2 = 1.0, V_P = 0.5, V_A = 0.25)
         )
         @test est_infeas.value == 0.0 && !est_infeas.metadata.feasible
+
+        # Generic AD through CriticalSpeedResilience & ResilienceEstimate (ORG-102)
+        d_va = ForwardDiff.derivative(
+            va -> evaluate_resilience(
+                CriticalSpeedResilience(),
+                (; r_max = 0.2, omega2 = 2.0, V_P = 0.5, V_A = va)
+            ).value,
+            0.25
+        )
+        @test isapprox(d_va, sqrt(2 * 0.2 * 2.0 - 0.5) / (2.0 + 0.5); atol = 1.0e-12)
+    end
+
+    @testset "Shared verb stubs (ORG-047)" begin
+        for f in (
+                EcologicalInterfaces.marginal,
+                EcologicalInterfaces.evaluate,
+                EcologicalInterfaces.infer,
+                EcologicalInterfaces.posterior,
+            )
+            @test f isa Function
+            @test isempty(methods(f))
+        end
+        @test EcologicalInterfaces.sensitivity isa Function
+        S_mat = EcologicalInterfaces.sensitivity([0.0 1.8; 0.5 0.6])
+        @test size(S_mat) == (2, 2)
+        @test isapprox(S_mat[1, 2], 0.5 / sqrt(0.36 + 4 * 0.9); rtol = 1.0e-10)
+    end
+
+    @testset "Shared AD-ready dominant_eigenvalue and next_generation (ORG-014, 060, 064, 109)" begin
+        # Leslie / primitive matrix + ForwardDiff sensitivity parity
+        A(f) = [0.0 f; 0.5 0.6]
+        r0_val = dominant_eigenvalue(A(1.8))
+        @test isapprox(r0_val, (0.6 + sqrt(0.36 + 4 * 0.9)) / 2; atol = 1.0e-12)
+        d_ad = ForwardDiff.derivative(f -> dominant_eigenvalue(A(f)), 1.8)
+        d_exact = 0.5 / sqrt(0.36 + 4 * 0.9)
+        @test isapprox(d_ad, d_exact; rtol = 1.0e-10)
+
+        # Imprimitive (periodic) Leslie matrix under Dual
+        P(f) = [0.0 0.0 f; 0.5 0.0 0.0; 0.0 0.8 0.0]
+        @test isapprox(dominant_eigenvalue(P(2.5)), (2.5 * 0.5 * 0.8)^(1 / 3); atol = 1.0e-12)
+        dp_ad = ForwardDiff.derivative(f -> dominant_eigenvalue(P(f)), 2.5)
+        dp_exact = (1 / 3) * (0.5 * 0.8)^(1 / 3) * 2.5^(-2 / 3)
+        @test isapprox(dp_ad, dp_exact; rtol = 1.0e-9)
+
+        # SEIR with births: R0 = beta * sigma / ((sigma + mu) * (gamma + mu))
+        beta, sigma, gamma, mu = 0.8, 0.2, 0.15, 0.02
+        F_seir(b) = [0.0 b; 0.0 0.0]
+        V_seir = [sigma + mu 0.0; -sigma gamma + mu]
+        ngm = next_generation(F_seir(beta), V_seir; names = [:E, :I])
+        r0_exact = beta * sigma / ((sigma + mu) * (gamma + mu))
+        @test isapprox(ngm.r0, r0_exact; atol = 1.0e-12)
+        @test ngm.names == [:E, :I]
+        @test isapprox(sum(ngm.elasticity), 1.0; atol = 1.0e-12)
+
+        # ForwardDiff derivative of NGM R0 w.r.t. beta
+        dr0_db = ForwardDiff.derivative(b -> next_generation(F_seir(b), V_seir).r0, beta)
+        @test isapprox(dr0_db, sigma / ((sigma + mu) * (gamma + mu)); rtol = 1.0e-10)
+
+        # Invalid splits rejected: recovery put into F as negative entry
+        F_bad = [0.0 beta; 0.0 -gamma]
+        @test_throws ArgumentError next_generation(F_bad, V_seir)
+
+        # Singular V rejected
+        @test_throws ArgumentError next_generation([0.5 0.0; 0.0 0.0], [0.0 0.0; 0.0 1.0])
+
+        # Non-M-matrix V (Vinv has negative entry) rejected
+        @test_throws ArgumentError next_generation([1.0 0.0; 0.0 1.0], [1.0 2.0; 0.0 1.0])
+
+        # DFE uninfected subsystem stability check
+        J_stable = [-0.02 -0.8 0.0; 0.0 -0.22 0.8; 0.0 0.2 -0.17]
+        @test validate_dfe_subsystem(J_stable, [2, 3])
+        J_unstable = [0.05 -0.8 0.0; 0.0 -0.22 0.8; 0.0 0.2 -0.17]
+        @test_throws ArgumentError validate_dfe_subsystem(J_unstable, [2, 3])
     end
 end
