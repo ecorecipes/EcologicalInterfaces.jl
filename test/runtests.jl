@@ -210,7 +210,7 @@ end
         )
         @test est_c isa ResilienceEstimate
         @test est_c.endpoint === :critical_speed
-        @test isapprox(est_c.value, (0.25 / 2.0) * sqrt(2 * 0.2 * 2.0 - 0.5); atol = 1.0e-12)
+        @test isapprox(est_c.value, (0.25 / (2.0 + 0.5)) * sqrt(2 * 0.2 * 2.0 - 0.5); atol = 1.0e-12)
         @test est_c.metadata.feasible
         est_infeas = evaluate_resilience(
             CriticalSpeedResilience(),

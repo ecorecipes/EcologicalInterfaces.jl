@@ -1060,7 +1060,8 @@ this verb for their model types.
 
 Includes a baseline analytical method for `CriticalSpeedResilience` on a moving-optimum
 parameter `NamedTuple` `(; r_max, omega2, V_P, V_A)` computing
-`|c_crit| = (V_A / omega2) * sqrt(max(0, 2 * r_max * omega2 - V_P))`.
+`|c_crit| = (V_A / (omega2 + V_P)) * sqrt(max(0, 2 * r_max * omega2 - V_P))`
+(consistent with the Gaussian-selection evolutionary response `V_A / (omega2 + V_P)`).
 """
 function evaluate_resilience end
 
@@ -1076,7 +1077,7 @@ function evaluate_resilience(
     V_P >= 0.0 || throw(ArgumentError("V_P must be nonnegative"))
     V_A >= 0.0 || throw(ArgumentError("V_A must be nonnegative"))
     disc = 2.0 * r_max * omega2 - V_P
-    c_crit = disc > 0.0 ? (V_A / omega2) * sqrt(disc) : 0.0
+    c_crit = disc > 0.0 ? (V_A / (omega2 + V_P)) * sqrt(disc) : 0.0
     return ResilienceEstimate(
         c_crit,
         def,
